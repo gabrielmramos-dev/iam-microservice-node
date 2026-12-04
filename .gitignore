@@ -10,3 +10,4 @@ yarn-error.log*
 
 
 node_modules/.prisma
+.claude/settings.local.json
