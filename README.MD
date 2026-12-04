@@ -3,6 +3,8 @@
 A study project: a small authentication service built with **Fastify, TypeScript, Prisma and PostgreSQL**, organized in a Clean-Architecture-inspired layout (routes → controllers → use cases → repositories).
 
 > **Status:** prototype / learning project. It covers registration, login, a protected profile route and an access/refresh token flow. It is **not production-ready** — see [Known limitations](#known-limitations) for what is missing or incomplete.
+>
+> **December 2026:** the project is being reworked in three phases (tokens & RBAC → hardening → tests & architecture). The code review behind it is in [`docs/revisao-2026-12.md`](docs/revisao-2026-12.md) and the plan in [`specs/mvp/mvp.spec.md`](specs/mvp/mvp.spec.md) (both in Portuguese).
 
 I wrote about building it (in Portuguese) on my blog: [O que aprendi construindo um Microsserviço IAM do zero](https://gabrielmramos.dev/blog/construindo-microservico-iam-do-zero/).
 
@@ -14,11 +16,11 @@ I wrote about building it (in Portuguese) on my blog: [O que aprendi construindo
 |---|---|---|---|
 | `POST` | `/users` | – | Register a user (`name` ≥ 3 chars, valid `email`, `password` ≥ 6 chars). Returns `201`, or `409` if the email already exists. |
 | `POST` | `/sessions` | – | Log in with `email` + `password`. Returns `{ "token": "<access token>" }` and sets the `refreshToken` cookie. `401` on invalid credentials. |
-| `GET` | `/me` | Bearer token | Returns the authenticated user's profile. |
+| `GET` | `/me` | Bearer token | Returns `{ "user": { "id", "name", "email" } }`. The `role` is not returned (the response schema drops it). |
 | `PATCH` | `/token/refresh` | `refreshToken` cookie | Issues a new access token and a new refresh token cookie. `401` if the cookie is missing or invalid. |
 | `GET` | `/docs` | – | Swagger UI (OpenAPI generated from the Zod schemas). |
 
-Validation errors return `400` with the Zod error tree; domain errors (`AppError` subclasses) map to their own status codes; anything else returns `500`.
+Domain errors (`AppError` subclasses) map to their own status codes; anything else returns `500`. **Request validation errors currently return `500` too**, not `400`: the error handler checks for `ZodError`, but `fastify-type-provider-zod` reports validation failures as a Fastify validation error. Fixing this is planned for phase 2.
 
 ---
 
@@ -118,9 +120,11 @@ What does not (yet):
 - **Refresh tokens are re-issued, not truly rotated.** Each refresh returns a new token, but the old one is never invalidated and there is no reuse detection (tokens are not stored). Real rotation is on the roadmap.
 - **No revocation and no logout route.** There is no token store or blacklist; a stolen refresh token stays valid for up to 7 days.
 - **Refresh does not check the user.** It verifies only the token; it does not confirm the user still exists.
-- **Token types are not separated.** Access and refresh tokens use the same secret and have no distinguishing claim, so a refresh token (7 days) is accepted as a Bearer token on `GET /me`.
+- **Token types are not separated.** Access and refresh tokens use the same secret and have no distinguishing claim, so a refresh token (7 days) is accepted as a Bearer token on `GET /me`. Worse, `@fastify/jwt` falls back to the `refreshToken` cookie when there is no `Authorization` header, so `GET /me` also succeeds with the cookie alone.
 - **The role is lost after the first refresh.** The refresh token created at login has no `role` claim, so tokens issued by `/token/refresh` carry no role.
-- **RBAC is scaffolding only.** `verifyUserRole` is not used by any route, and there is no way to create an `ADMIN` (registration always creates a `MEMBER`).
+- **RBAC is scaffolding only.** `verifyUserRole` is not used by any route, and there is no way to create an `ADMIN` (registration always creates a `MEMBER`). It also answers `401` instead of `403` when the role is insufficient.
+- **Concurrent registrations return `500`.** Two simultaneous `POST /users` with the same email both pass the "already exists" check; the database's unique constraint rejects the second one, but the Prisma error (`P2002`) is not translated, so the client gets `500` instead of `409`. No duplicate is stored.
+- **Vulnerable dependencies.** `npm ci` reports 41 known vulnerabilities (3 critical) in the locked dependency tree.
 - **Hardcoded secrets.** `src/infra/http/app.ts` contains a hardcoded cookie secret, and `docker-compose.yml` contains a hardcoded `JWT_SECRET` and database credentials. Use environment variables and rotate anything that was committed.
 - **No rate limiting** or brute-force protection on `/sessions`.
 - **Basic password and email handling.** Minimum password length is 6; emails are not normalized (case-sensitive uniqueness); login for an unknown email returns before running bcrypt, so response timing can reveal whether an email exists.
@@ -216,13 +220,11 @@ npm run test:e2e    # E2E spec only, using .env.test
 
 ## Roadmap
 
-1. Fix the refresh flow: keep the `role` claim, separate access/refresh token types, check that the user still exists.
-2. Store refresh tokens (hashed) to support real rotation with reuse detection, logout and revocation.
-3. Rate limiting on authentication routes; email normalization; constant-time login path.
-4. Use `verifyUserRole` on real routes and add an admin-only operation.
-5. Move secrets out of the code and `docker-compose.yml`; fix the `api` compose service; add a production build.
-6. Broaden tests: refresh, RBAC, error handler, E2E with an isolated, cleaned-up database.
-7. Remove the Prisma and HTTP-schema imports from the repository and use-case layers.
+The work is split into three phases. Details and acceptance criteria are in [`specs/mvp/mvp.spec.md`](specs/mvp/mvp.spec.md).
+
+1. **Tokens & RBAC:** a GitHub Actions CI (type-check + tests with Postgres) first, so every PR is gated; then separate access/refresh token types, accept only the `Authorization` header on protected routes, look up the user on refresh, store hashed refresh tokens for real rotation with reuse detection, logout, `403` for insufficient role, an admin-only route and a way to seed an `ADMIN`.
+2. **Hardening:** validation errors as `400`, unique-constraint errors as `409`, constant-time login, rate limiting, email normalization, secrets out of the code and `docker-compose.yml`, validated `DATABASE_URL`, working `api` compose service, dependency updates, `package.json` metadata.
+3. **Tests & architecture:** typed controllers (no `as any`), explicit response fields, use cases free of HTTP and Prisma types, E2E against an isolated database that is cleaned between runs.
 
 ---
 
