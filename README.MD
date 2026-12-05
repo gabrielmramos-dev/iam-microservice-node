@@ -89,7 +89,7 @@ src/
     ├── use-cases/               # create-user, authenticate-user, get-user-profile (+ factories)
     ├── repositories/            # IUsersRepository + in-memory implementation (for tests)
     └── prisma/                  # Prisma implementation of the repository
-prisma/                          # schema.prisma + migrations (users table, Role enum)
+prisma/                          # schema.prisma + migrations (users and refresh_tokens tables, Role enum)
 ```
 
 ### How far the Clean Architecture goes
@@ -144,7 +144,7 @@ What does not (yet):
 
 **Tests**
 
-- Test coverage is small: one E2E happy path. The refresh flow, RBAC, error responses and `get-user-profile` are not covered.
+- Test coverage has grown since phase 1: 4 use-case spec files and 3 E2E specs cover the profile happy path, tokens & RBAC, and refresh rotation & logout. Still missing: dedicated tests for error responses (`400`/`409`/`500`) and for `get-user-profile` beyond the happy path.
 - Several unit assertions only check `toBeInstanceOf(Error)`, and `create-user.spec.ts` contains a duplicated test.
 - The E2E spec uses the real database configured in `.env` / `.env.test`, with no cleanup between runs. `npm test` also runs it (the Vitest pattern includes `*.e2e-spec.ts`), so point `.env` at a throwaway database.
 
@@ -153,7 +153,7 @@ What does not (yet):
 - **The `api` service in `docker-compose.yml` does not work as is:** its `DATABASE_URL` credentials (`docker:docker`) do not match the database service (`postgres` / `password123`), and the container runs `npm run dev`, which expects a `.env` file that is not in the repository. Use Docker only for the database for now (see below).
 - The `Dockerfile` runs the dev server (`tsx watch`) and does not run migrations; there is no production build or `start` script.
 - `package.json` metadata is incomplete (`license` says ISC while the `LICENSE` file is MIT, empty description/author, wrong `main`).
-- The database has only a `users` table. No refresh-token or audit tables.
+- The database has two tables: `users` and `refresh_tokens` (hash, expiry, revocation state). No audit tables yet.
 
 ---
 
