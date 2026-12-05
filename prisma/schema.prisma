@@ -20,5 +20,24 @@ model User {
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 
+  refreshTokens RefreshToken[]
+
   @@map("users")
+}
+
+// Conceito: o JWT em si continua sem estado, mas o refresh passa a ter um
+// registro no banco (#14). O que é guardado não é o token, e sim o hash
+// SHA-256 do `jti` (o identificador do token): se o banco vazar, o atacante
+// não ganha nenhum refresh token válido. `revokedAt` marca a rotação ou a
+// detecção de reuso; um token usado depois de revogado é sinal de roubo.
+model RefreshToken {
+  id        String    @id @default(uuid())
+  tokenHash String    @unique
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime  @default(now())
+
+  @@map("refresh_tokens")
 }
