@@ -1,7 +1,8 @@
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { randomUUID } from "node:crypto";
 import { InvalidRefreshTokenError } from "../../../../core/errors/invalid-refresh-token-error.js";
-import { makeRefreshAccessTokenUseCase } from "../../../../modules/users/use-cases/factories/make-refresh-access-token-use-case.js";
+import { makeRotateRefreshTokenUseCase } from "../../../../modules/users/use-cases/factories/make-rotate-refresh-token-use-case.js";
+import { hashRefreshToken } from "../../../../modules/users/refresh-token-hash.js";
 
 export async function refreshController(
   request: FastifyRequest,
@@ -21,19 +22,25 @@ export async function refreshController(
     const decoded = request.server.jwt.verify(refreshTokenCookie) as {
       sub: string;
       type?: string;
+      jti?: string;
     };
 
     // 2. Só token com `type: "refresh"` renova. Um access token no cookie
     // responde 401 (#3).
-    if (decoded.type !== "refresh") {
+    if (decoded.type !== "refresh" || !decoded.jti) {
       throw new InvalidRefreshTokenError();
     }
 
-    // 3. O role do access token novo vem do banco, não do token antigo
-    // (#12). Se o usuário foi apagado, o refresh morre com 401 (#13).
-    const refreshAccessTokenUseCase = makeRefreshAccessTokenUseCase();
-    const { user } = await refreshAccessTokenUseCase.execute({
-      userId: decoded.sub,
+    // 3. Rotação (#14): o token usado é revogado e outro é registrado. Se o
+    // token já estava revogado, é reuso — todos os tokens do login morrem.
+    // O role do access token novo vem do banco (#12); se o usuário foi
+    // apagado, o refresh morre com 401 (#13).
+    const newJti = randomUUID();
+    const rotateRefreshTokenUseCase = makeRotateRefreshTokenUseCase();
+    const { user } = await rotateRefreshTokenUseCase.execute({
+      tokenHash: hashRefreshToken(decoded.jti),
+      newTokenHash: hashRefreshToken(newJti),
+      newExpiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
     });
 
     // 4. Gera um novo Access Token (10 min) com o role atual do banco.
@@ -42,10 +49,9 @@ export async function refreshController(
       { sign: { sub: user.id, expiresIn: "10m" } }
     );
 
-    // 5. Gera um novo Refresh Token (7 dias). A rotação com registro no
-    // banco (revogar o usado, detectar reuso) é a parte 2 da Fase 1 (#14).
+    // 5. Gera um novo Refresh Token (7 dias) com o `jti` já registrado.
     const refreshToken = await reply.jwtSign(
-      { type: "refresh", jti: randomUUID() },
+      { type: "refresh", jti: newJti },
       { sign: { sub: user.id, expiresIn: "7d" } }
     );
 

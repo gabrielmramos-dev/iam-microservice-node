@@ -103,6 +103,20 @@ export const listUsersSchema = {
   },
 };
 
+export const logoutSchema = {
+  summary: "Log out",
+  description:
+    "Revokes the current Refresh Token and clears its cookie. Idempotent: without a cookie, or with an invalid one, it still answers 200.",
+  tags: ["Authentication"],
+  response: {
+    200: z
+      .object({
+        message: z.string(),
+      })
+      .describe("Logged out successfully"),
+  },
+};
+
 export const refreshSchema = {
   summary: "Renew access token",
   description:

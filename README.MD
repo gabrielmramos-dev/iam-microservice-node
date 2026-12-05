@@ -17,7 +17,8 @@ I wrote about building it (in Portuguese) on my blog: [O que aprendi construindo
 | `POST` | `/users` | – | Register a user (`name` ≥ 3 chars, valid `email`, `password` ≥ 6 chars). Returns `201`, or `409` if the email already exists. |
 | `POST` | `/sessions` | – | Log in with `email` + `password`. Returns `{ "token": "<access token>" }` and sets the `refreshToken` cookie. `401` on invalid credentials. |
 | `GET` | `/me` | Bearer token | Returns `{ "user": { "id", "name", "email" } }`. The `role` is not returned (the response schema drops it). |
-| `PATCH` | `/token/refresh` | `refreshToken` cookie | Issues a new access token and a new refresh token cookie. The new access token carries the user's current `role` from the database. `401` if the cookie is missing, invalid, of the wrong type, or the user no longer exists. |
+| `PATCH` | `/token/refresh` | `refreshToken` cookie | Rotates the refresh token: revokes the used one and issues a new pair. The new access token carries the user's current `role` from the database. `401` if the cookie is missing, invalid, of the wrong type, expired, unknown, or already revoked (reuse also revokes all refresh tokens of that login). |
+| `POST` | `/token/logout` | `refreshToken` cookie (optional) | Revokes the current refresh token and clears the cookie. Always `200`. |
 | `GET` | `/admin/users` | Bearer token, `ADMIN` role | Lists all users. `401` without a valid access token, `403` for a `MEMBER`. |
 | `GET` | `/docs` | – | Swagger UI (OpenAPI generated from the Zod schemas). |
 
@@ -49,10 +50,11 @@ graph TD
   Protected routes only accept `type: "access"` from the `Authorization`
   header; a refresh token is rejected there with `401`.
 - The refresh token is sent as a cookie with `httpOnly`, `secure` and `sameSite` (strict).
-- The server keeps **no session state** (until rotation lands in part 2 of
-  phase 1): refresh tokens are not stored anywhere, so the refresh step
-  checks the token's signature and expiry, then looks up the user in the
-  database to get the current `role`.
+- Refresh tokens are stored in the database as the SHA-256 hash of their
+  `jti`, with expiry and state (active/revoked). Each refresh revokes the
+  used token and issues another; reusing a revoked token revokes all refresh
+  tokens of that login (reuse detection). `POST /token/logout` revokes the
+  current refresh token and clears the cookie.
 
 ---
 
@@ -114,13 +116,14 @@ What does not (yet):
   carrying a `type` claim.
 - Protected `GET /me` route (`verifyJWT`), which only reads the
   `Authorization` header and only accepts access tokens.
-- Refresh route that looks up the user in the database and issues a new access
-  token with the user's current `role`.
+- Refresh route that rotates the refresh token (revokes the used one, issues
+  another) with reuse detection, and a logout route that revokes the current
+  refresh token.
 - `Role` enum (`ADMIN` / `MEMBER`, default `MEMBER`) stored in the database and included in the access token; `verifyUserRole` protects `GET /admin/users` and answers `403` (`ForbiddenError`) when the role is insufficient. The first `ADMIN` is created with `npm run seed:admin -- <email> <nome> <senha>` (no HTTP route creates admins).
 - CI in GitHub Actions (`.github/workflows/ci.yml`): on every PR to `main` it runs `npx tsc --noEmit` and the tests (unit + E2E) against a Postgres service container.
 - Request validation with Zod and centralized error handling.
 - Swagger UI generated from the schemas.
-- Tests: 3 use-case spec files (create user, authenticate, refresh) with an in-memory repository, and 2 E2E specs (profile happy path; tokens & RBAC).
+- Tests: 4 use-case spec files (create user, authenticate, rotate, logout) with in-memory repositories, and 3 E2E specs (profile happy path; tokens & RBAC; rotation & logout).
 
 ---
 
@@ -128,8 +131,7 @@ What does not (yet):
 
 **Security**
 
-- **Refresh tokens are re-issued, not truly rotated.** Each refresh returns a new token, but the old one is never invalidated and there is no reuse detection (tokens are not stored). Real rotation is part 2 of phase 1.
-- **No revocation and no logout route.** There is no token store or blacklist; a stolen refresh token stays valid for up to 7 days. Part 2 of phase 1.
+- **Refresh tokens rotate since phase 1 (part 2).** Each refresh revokes the used token and issues another; reusing a revoked token revokes all refresh tokens of that login. There is a logout route. The access token (10 min) is still not revocable before expiry.
 - **Token types are separated since phase 1 (part 1).** Access and refresh tokens carry a `type` claim; protected routes reject refresh tokens with `401` and only read the `Authorization` header.
 - **The role survives refresh since phase 1 (part 1).** The refresh looks the user up in the database and the new access token carries the current `role`; a refresh for a deleted user answers `401`.
 - **RBAC is real since phase 1 (part 1).** `verifyUserRole` protects `GET /admin/users` and answers `403` when the role is insufficient; the first `ADMIN` is created with the seed script.
