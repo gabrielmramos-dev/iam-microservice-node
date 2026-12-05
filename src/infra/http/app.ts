@@ -14,6 +14,7 @@ import { authenticateRoute } from "./routes/authenticate.js";
 import { getProfile } from "./routes/get-profile.js";
 import { createUser } from "./routes/create-user.js";
 import { refreshToken } from "./routes/refresh.js";
+import { adminRoutes } from "./routes/admin.js";
 import { errorHandler } from "./error-handler.js";
 
 export const app = fastify().withTypeProvider<ZodTypeProvider>();
@@ -61,10 +62,9 @@ app.register(swaggerUi, {
 
 app.register(jwt, {
   secret: env.JWT_SECRET,
-  cookie: {
-    cookieName: "refreshToken",
-    signed: false,
-  },
+  // Sem a opção `cookie` aqui: o plugin não lê mais o cookie `refreshToken`
+  // ao verificar tokens (#2). Rotas protegidas só aceitam o header
+  // `Authorization`; o refresh lê o cookie manualmente no controller.
   sign: {
     expiresIn: "10m",
   },
@@ -74,5 +74,6 @@ app.register(authenticateRoute);
 app.register(getProfile);
 app.register(createUser);
 app.register(refreshToken);
+app.register(adminRoutes);
 
 app.setErrorHandler(errorHandler);

@@ -15,4 +15,8 @@ export class PrismaUsersRepository implements IUsersRepository {
   async findById(id: string): Promise<User | null> {
     return await prisma.user.findUnique({ where: { id } });
   }
+
+  async findAll(): Promise<User[]> {
+    return await prisma.user.findMany({ orderBy: { createdAt: "asc" } });
+  }
 }

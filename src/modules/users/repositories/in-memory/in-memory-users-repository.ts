@@ -29,4 +29,8 @@ export class InMemoryUsersRepository implements IUsersRepository {
     const user = this.items.find((item) => item.id === id);
     return user || null;
   }
+
+  async findAll(): Promise<User[]> {
+    return [...this.items];
+  }
 }

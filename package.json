@@ -5,7 +5,9 @@
   "main": "index.js",
   "scripts": {
     "test": "node --env-file=.env node_modules/vitest/vitest.mjs",
+    "test:ci": "vitest run",
     "test:e2e": "node --env-file=.env.test node_modules/vitest/vitest.mjs run src/infra/http/controllers/users/profile.e2e-spec.ts",
+    "seed:admin": "tsx --env-file=.env src/scripts/seed-admin.ts",
     "dev": "tsx watch --env-file=.env src/infra/http/server.ts"
   },
   "keywords": [],
