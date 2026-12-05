@@ -17,7 +17,8 @@ I wrote about building it (in Portuguese) on my blog: [O que aprendi construindo
 | `POST` | `/users` | – | Register a user (`name` ≥ 3 chars, valid `email`, `password` ≥ 6 chars). Returns `201`, or `409` if the email already exists. |
 | `POST` | `/sessions` | – | Log in with `email` + `password`. Returns `{ "token": "<access token>" }` and sets the `refreshToken` cookie. `401` on invalid credentials. |
 | `GET` | `/me` | Bearer token | Returns `{ "user": { "id", "name", "email" } }`. The `role` is not returned (the response schema drops it). |
-| `PATCH` | `/token/refresh` | `refreshToken` cookie | Issues a new access token and a new refresh token cookie. `401` if the cookie is missing or invalid. |
+| `PATCH` | `/token/refresh` | `refreshToken` cookie | Issues a new access token and a new refresh token cookie. The new access token carries the user's current `role` from the database. `401` if the cookie is missing, invalid, of the wrong type, or the user no longer exists. |
+| `GET` | `/admin/users` | Bearer token, `ADMIN` role | Lists all users. `401` without a valid access token, `403` for a `MEMBER`. |
 | `GET` | `/docs` | – | Swagger UI (OpenAPI generated from the Zod schemas). |
 
 Domain errors (`AppError` subclasses) map to their own status codes; anything else returns `500`. **Request validation errors currently return `500` too**, not `400`: the error handler checks for `ZodError`, but `fastify-type-provider-zod` reports validation failures as a Fastify validation error. Fixing this is planned for phase 2.
@@ -43,9 +44,15 @@ graph TD
     H --> A
 ```
 
-- Both tokens are signed JWTs (`@fastify/jwt`, HS256 with `JWT_SECRET`).
+- Both tokens are signed JWTs (`@fastify/jwt`, HS256 with `JWT_SECRET`) and
+  carry a `type` claim: `"access"` (10 min) or `"refresh"` (7 days).
+  Protected routes only accept `type: "access"` from the `Authorization`
+  header; a refresh token is rejected there with `401`.
 - The refresh token is sent as a cookie with `httpOnly`, `secure` and `sameSite` (strict).
-- The server keeps **no session state**: refresh tokens are not stored anywhere, so the refresh step only checks the token's signature and expiry.
+- The server keeps **no session state** (until rotation lands in part 2 of
+  phase 1): refresh tokens are not stored anywhere, so the refresh step
+  checks the token's signature and expiry, then looks up the user in the
+  database to get the current `role`.
 
 ---
 
@@ -103,13 +110,17 @@ What does not (yet):
 ## What is implemented
 
 - User registration with email uniqueness check and bcrypt password hashing.
-- Login with access token (10 min) and refresh token cookie (7 days).
-- Protected `GET /me` route (`verifyJWT`).
-- Refresh route that re-issues both tokens.
-- `Role` enum (`ADMIN` / `MEMBER`, default `MEMBER`) stored in the database and included in the access token; a `verifyUserRole` middleware exists.
+- Login with access token (10 min) and refresh token cookie (7 days), both
+  carrying a `type` claim.
+- Protected `GET /me` route (`verifyJWT`), which only reads the
+  `Authorization` header and only accepts access tokens.
+- Refresh route that looks up the user in the database and issues a new access
+  token with the user's current `role`.
+- `Role` enum (`ADMIN` / `MEMBER`, default `MEMBER`) stored in the database and included in the access token; `verifyUserRole` protects `GET /admin/users` and answers `403` (`ForbiddenError`) when the role is insufficient. The first `ADMIN` is created with `npm run seed:admin -- <email> <nome> <senha>` (no HTTP route creates admins).
+- CI in GitHub Actions (`.github/workflows/ci.yml`): on every PR to `main` it runs `npx tsc --noEmit` and the tests (unit + E2E) against a Postgres service container.
 - Request validation with Zod and centralized error handling.
 - Swagger UI generated from the schemas.
-- Tests: 2 use-case spec files (create user, authenticate) with an in-memory repository, and 1 E2E spec (register → login → `GET /me`).
+- Tests: 3 use-case spec files (create user, authenticate, refresh) with an in-memory repository, and 2 E2E specs (profile happy path; tokens & RBAC).
 
 ---
 
@@ -117,12 +128,11 @@ What does not (yet):
 
 **Security**
 
-- **Refresh tokens are re-issued, not truly rotated.** Each refresh returns a new token, but the old one is never invalidated and there is no reuse detection (tokens are not stored). Real rotation is on the roadmap.
-- **No revocation and no logout route.** There is no token store or blacklist; a stolen refresh token stays valid for up to 7 days.
-- **Refresh does not check the user.** It verifies only the token; it does not confirm the user still exists.
-- **Token types are not separated.** Access and refresh tokens use the same secret and have no distinguishing claim, so a refresh token (7 days) is accepted as a Bearer token on `GET /me`. Worse, `@fastify/jwt` falls back to the `refreshToken` cookie when there is no `Authorization` header, so `GET /me` also succeeds with the cookie alone.
-- **The role is lost after the first refresh.** The refresh token created at login has no `role` claim, so tokens issued by `/token/refresh` carry no role.
-- **RBAC is scaffolding only.** `verifyUserRole` is not used by any route, and there is no way to create an `ADMIN` (registration always creates a `MEMBER`). It also answers `401` instead of `403` when the role is insufficient.
+- **Refresh tokens are re-issued, not truly rotated.** Each refresh returns a new token, but the old one is never invalidated and there is no reuse detection (tokens are not stored). Real rotation is part 2 of phase 1.
+- **No revocation and no logout route.** There is no token store or blacklist; a stolen refresh token stays valid for up to 7 days. Part 2 of phase 1.
+- **Token types are separated since phase 1 (part 1).** Access and refresh tokens carry a `type` claim; protected routes reject refresh tokens with `401` and only read the `Authorization` header.
+- **The role survives refresh since phase 1 (part 1).** The refresh looks the user up in the database and the new access token carries the current `role`; a refresh for a deleted user answers `401`.
+- **RBAC is real since phase 1 (part 1).** `verifyUserRole` protects `GET /admin/users` and answers `403` when the role is insufficient; the first `ADMIN` is created with the seed script.
 - **Concurrent registrations return `500`.** Two simultaneous `POST /users` with the same email both pass the "already exists" check; the database's unique constraint rejects the second one, but the Prisma error (`P2002`) is not translated, so the client gets `500` instead of `409`. No duplicate is stored.
 - **Vulnerable dependencies.** `npm ci` reports 41 known vulnerabilities (3 critical) in the locked dependency tree.
 - **Hardcoded secrets.** `src/infra/http/app.ts` contains a hardcoded cookie secret, and `docker-compose.yml` contains a hardcoded `JWT_SECRET` and database credentials. Use environment variables and rotate anything that was committed.
@@ -203,8 +213,16 @@ The refresh cookie is set with `secure`, so `curl` over plain `http://localhost`
 ### Tests
 
 ```bash
-npm test            # Vitest in watch mode: unit specs + the E2E spec (needs a database)
+npm test            # Vitest in watch mode: unit specs + the E2E specs (needs a database)
+npm run test:ci     # Vitest once, as CI runs it: `vitest run`
 npm run test:e2e    # E2E spec only, using .env.test
+```
+
+Create the first admin (fictitious data only; the password is passed on the
+command line and never stored in the repo):
+
+```bash
+npm run seed:admin -- admin@exemplo.com "Admin" senha-forte
 ```
 
 ### Environment variables

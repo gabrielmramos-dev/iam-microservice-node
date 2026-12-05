@@ -79,6 +79,30 @@ export const getProfileSchema = {
   },
 };
 
+export const listUsersSchema = {
+  summary: "List users (admin only)",
+  description:
+    "Lists all users. Requires an access token of a user with the ADMIN role.",
+  tags: ["Admin"],
+  security: [{ bearerAuth: [] }],
+  response: {
+    200: z
+      .object({
+        users: z.array(
+          z.object({
+            id: z.uuid(),
+            name: z.string().nullable(),
+            email: z.email(),
+            role: z.enum(["ADMIN", "MEMBER"]),
+          })
+        ),
+      })
+      .describe("Users listed successfully"),
+    401: errorResponseSchema.describe("Token is missing, invalid, or expired"),
+    403: errorResponseSchema.describe("The user does not have the ADMIN role"),
+  },
+};
+
 export const refreshSchema = {
   summary: "Renew access token",
   description:
